@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Grid hunt prototype</title>
+<style>
+  :root { --stroke:#0a0a0a; --cellbg:#1c1c1c; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; overflow:hidden; }
+  body {
+    font-family:-apple-system, system-ui, sans-serif;
+    background:#222; color:#eee;
+    display:flex; flex-direction:column; align-items:center;
+    -webkit-user-select:none; user-select:none;
+  }
+
+  /* ---- top banner: the announced target ---- */
+  .banner {
+    width:100%; flex:0 0 auto;
+    display:flex; align-items:center; gap:12px;
+    padding:10px 14px;
+    background:#15171a; border-bottom:2px solid var(--stroke);
+  }
+  .banner .label { font-size:13px; letter-spacing:.08em; opacity:.65; text-transform:uppercase; }
+  .banner .target { display:flex; align-items:center; gap:10px; font-size:22px; font-weight:700; }
+  .banner .target img {
+    width:46px; height:46px; border:2px solid var(--stroke); border-radius:6px;
+    object-fit:cover; background:var(--cellbg);
+  }
+  .banner .spacer { flex:1; }
+  .stat { text-align:right; line-height:1.15; }
+  .stat .n { font-size:22px; font-weight:700; }
+  .stat .k { font-size:11px; opacity:.6; text-transform:uppercase; letter-spacing:.06em; }
+
+  /* ---- the grid ---- */
+  .grid {
+    position:relative;
+    display:grid;
+    grid-template-columns:repeat(7, 1fr);
+    grid-auto-rows:1fr;
+    gap:2px;
+    background:var(--stroke);
+    border:2px solid var(--stroke);
+    width:100%;
+  }
+  .cell {
+    position:relative; overflow:hidden;
+    background:var(--cellbg);
+    aspect-ratio:1 / 1;
+  }
+  .cell img {
+    width:100%; height:100%; object-fit:cover; display:block;
+    transition:transform .16s ease, opacity .25s ease;
+    will-change:transform;
+  }
+  .cell.pop img   { transform:scale(1.09); }
+  .cell.blank img { opacity:0; }                 /* olive field tiles: no character */
+  .cell.brick     { background:#e8b53a; }        /* correct -> yellow */
+  .cell.brick img { opacity:0; }
+  .cell.brick .mark { color:#3a2600; }
+  .cell.dead      { background:#000; }           /* wrong -> black */
+  .cell.dead img  { opacity:0; }
+  .cell.dead .mark { color:#fff; }
+
+  /* +1 / -1 appears then fades, leaving only the colored tile */
+  .mark {
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-weight:800; font-size:clamp(15px, 4.6vw, 26px);
+    animation:markFade 1s ease forwards;
+  }
+  @keyframes markFade { 0%{opacity:1; transform:scale(1.25);} 22%{opacity:1; transform:scale(1);} 100%{opacity:0; transform:scale(1);} }
+
+  /* big 5x5 reveal of the target */
+  #big {
+    position:absolute; display:none; z-index:5; pointer-events:none;
+    border:2px solid var(--stroke); overflow:hidden; background:#6d7d36;
+  }
+  #big img { width:100%; height:100%; object-fit:cover; display:block; }
+  #big.show { display:block; animation:bigIn .26s ease; }
+  @keyframes bigIn { from{ transform:scale(.9); opacity:.3;} to{ transform:scale(1); opacity:1;} }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <div class="label">Find</div>
+      <div class="target"><img id="tImg"><span id="tName">—</span></div>
+    </div>
+    <div class="spacer"></div>
+    <div class="stat"><div class="n" id="score">0</div><div class="k">score</div></div>
+  </div>
+
+  <div class="grid" id="grid"><div id="big"><img id="bigImg"></div></div>
+
+<script>
+const COLS = 7, ROWS = 12, N = COLS*ROWS;
+const CENTER = Math.floor(ROWS/2)*COLS + Math.floor(COLS/2);
+const BLOCK = 5;
+const C0 = Math.floor((COLS-BLOCK)/2);        // 1  -> cols 1..5
+const R0 = Math.floor((ROWS-BLOCK)/2);        // 3  -> rows 3..7
+const DIR = 'square_img/';
+
+// tuning knobs
+const CHURN_MIN = 1600, CHURN_MAX = 3200;
+const HOP_MIN   = 1400, HOP_MAX   = 2600;
+const REVEAL_MS = 1100;                        // how long the 5x5 target sits at center
+
+const OLIVES = ['#7a8a3e','#6d7d36','#869443','#5f6e30','#8f9a4d','#727f38'];
+
+const HEADS  = ['head1','head2','head3'];      // background/decoys only — never targets
+const FRAMES = [];
+for (let i=25;i<=63;i++) FRAMES.push('Frame '+i);
+const POOL = [];
+HEADS.forEach(h => { for (let k=0;k<8;k++) POOL.push(h); });   // heads appear most often
+FRAMES.forEach(f => POOL.push(f));
+const src = name => DIR + encodeURIComponent(name) + '.png';
+const rint = n => (Math.random()*n)|0;
+
+let target = null, targetIdx = -1, score = 0, revealUntil = 0, revealToken = 0;
+const cells = [];
+
+function pickNormal(avoid){
+  let n;
+  do { n = POOL[rint(POOL.length)]; } while (n === target || n === avoid);
+  return n;
+}
+
+function paint(cell, name){
+  cell.name = name; cell.blank = false;
+  cell.el.classList.remove('blank');
+  cell.el.style.background = '';
+  cell.el.classList.add('pop');
+  cell.img.src = src(name);
+  setTimeout(() => cell.el.classList.remove('pop'), 160);
+}
+
+function makeOlive(cell){
+  cell.name = null; cell.blank = true;
+  cell.el.classList.add('blank');
+  cell.el.style.background = OLIVES[rint(OLIVES.length)];
+}
+
+function buildGrid(){
+  const grid = document.getElementById('grid');
+  for (let i=0;i<N;i++){
+    const div = document.createElement('div');
+    div.className = 'cell';
+    const img = document.createElement('img');
+    div.appendChild(img);
+    grid.appendChild(div);
+    const cell = { el:div, img, name:null, blank:false, frozen:false, idx:i };
+    cells.push(cell);
+    paint(cell, POOL[rint(POOL.length)]);
+    div.addEventListener('pointerdown', () => onTap(cell));
+    scheduleChurn(cell);
+  }
+}
+
+function scheduleChurn(cell){
+  setTimeout(() => {
+    const busy = cell.frozen || cell.idx === targetIdx || performance.now() < revealUntil;
+    if (!busy) paint(cell, pickNormal(cell.name));
+    scheduleChurn(cell);
+  }, CHURN_MIN + Math.random()*(CHURN_MAX-CHURN_MIN));
+}
+
+function randFreeCell(){
+  if (!cells.some(c => !c.frozen)) return -1;
+  let idx;
+  do { idx = rint(N); } while (cells[idx].frozen || idx === targetIdx);
+  return idx;
+}
+
+function placeTargetIn(idx){
+  if (targetIdx >= 0 && targetIdx !== idx && !cells[targetIdx].frozen)
+    paint(cells[targetIdx], pickNormal(cells[targetIdx].name));
+  targetIdx = idx;
+  paint(cells[idx], target);
+}
+
+function hopTarget(){
+  if (target && targetIdx >= 0 && performance.now() >= revealUntil){
+    const idx = randFreeCell();
+    if (idx >= 0) placeTargetIn(idx);
+  }
+  setTimeout(hopTarget, HOP_MIN + Math.random()*(HOP_MAX-HOP_MIN));
+}
+
+// position the 5x5 overlay exactly over the centered block of cells
+function showBig(){
+  const grid = document.getElementById('grid');
+  const big = document.getElementById('big');
+  const tl = cells[R0*COLS + C0].el.getBoundingClientRect();
+  const br = cells[(R0+BLOCK-1)*COLS + (C0+BLOCK-1)].el.getBoundingClientRect();
+  const g  = grid.getBoundingClientRect();
+  big.style.left   = (tl.left - g.left) + 'px';
+  big.style.top    = (tl.top  - g.top)  + 'px';
+  big.style.width  = (br.right  - tl.left) + 'px';
+  big.style.height = (br.bottom - tl.top)  + 'px';
+  document.getElementById('bigImg').src = src(target);
+  big.classList.add('show');
+}
+function hideBig(){ document.getElementById('big').classList.remove('show'); }
+
+function newTarget(){
+  target = FRAMES[rint(FRAMES.length)];                 // heads are never the target
+  document.getElementById('tName').textContent = target;
+  document.getElementById('tImg').src = src(target);
+
+  cells.forEach(c => { if (!c.frozen) makeOlive(c); });  // dissolve board to olive field
+  targetIdx = -1;
+
+  showBig();                                             // target stretched to 5x5 at center
+  revealUntil = performance.now() + REVEAL_MS;
+  const myToken = ++revealToken;
+  setTimeout(() => {                                     // then collapse + churn into the game
+    if (myToken !== revealToken) return;
+    hideBig();
+    const idx = cells[CENTER].frozen ? randFreeCell() : CENTER;
+    if (idx >= 0) placeTargetIn(idx);
+  }, REVEAL_MS);
+}
+
+function freeze(cell, cls, mark){
+  cell.frozen = true;
+  cell.el.classList.add(cls);
+  const m = document.createElement('div');
+  m.className = 'mark'; m.textContent = mark;   // appears then fades, leaving just the color
+  cell.el.appendChild(m);
+}
+
+function onTap(cell){
+  if (cell.frozen || cell.blank) return;
+  if (cell.idx === targetIdx){          // correct -> yellow, +1 fades
+    targetIdx = -1;
+    freeze(cell, 'brick', '+1');
+    score++;
+    newTarget();
+  } else {                              // wrong -> black, -1 fades
+    freeze(cell, 'dead', '-1');
+    score--;
+  }
+  document.getElementById('score').textContent = score;
+}
+
+buildGrid();
+newTarget();
+hopTarget();
+</script>
+</body>
+</html>
