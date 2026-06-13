@@ -117,6 +117,11 @@ FRAMES.forEach(f => POOL.push(f));
 const src = name => DIR + encodeURIComponent(name) + '.png';
 const rint = n => (Math.random()*n)|0;
 
+// turning cat: 10 frames, plays CAT_00..CAT_09 then back to CAT_00, then churns away
+const catSrc = i => src('CAT_0' + i);
+const CAT_FRAME_MS = 90;      // ms per turn frame
+const CAT_CHANCE   = 0.12;    // chance a churn spawns a cat instead of a static image
+
 let target = null, targetIdx = -1, score = 0, revealUntil = 0, revealToken = 0;
 const cells = [];
 
@@ -127,6 +132,7 @@ function pickNormal(avoid){
 }
 
 function paint(cell, name){
+  clearCat(cell);
   cell.name = name; cell.blank = false;
   cell.el.classList.remove('blank');
   cell.el.style.background = '';
@@ -136,6 +142,7 @@ function paint(cell, name){
 }
 
 function makeOlive(cell){
+  clearCat(cell);
   cell.name = null; cell.blank = true;
   cell.el.classList.add('blank');
   cell.el.style.background = OLIVES[rint(OLIVES.length)];
@@ -159,10 +166,33 @@ function buildGrid(){
 
 function scheduleChurn(cell){
   setTimeout(() => {
-    const busy = cell.frozen || cell.idx === targetIdx || performance.now() < revealUntil;
-    if (!busy) paint(cell, pickNormal(cell.name));
+    const busy = cell.frozen || cell.cat || cell.idx === targetIdx || performance.now() < revealUntil;
+    if (!busy){
+      if (Math.random() < CAT_CHANCE) startCat(cell);
+      else paint(cell, pickNormal(cell.name));
+    }
     scheduleChurn(cell);
   }, CHURN_MIN + Math.random()*(CHURN_MAX-CHURN_MIN));
+}
+
+function clearCat(cell){
+  if (cell.catTimer){ clearTimeout(cell.catTimer); cell.catTimer = null; }
+  cell.cat = false;
+}
+
+// a cat lands, does one full turn (CAT_00..CAT_09 -> CAT_00), then churns to another brick
+function startCat(cell){
+  clearCat(cell);
+  cell.cat = true; cell.blank = false; cell.name = 'CAT';
+  cell.el.classList.remove('blank'); cell.el.style.background = '';
+  cell.el.classList.add('pop'); setTimeout(() => cell.el.classList.remove('pop'), 160);
+  const seq = [0,1,2,3,4,5,6,7,8,9,0];
+  let k = 0;
+  (function step(){
+    cell.img.src = catSrc(seq[k]);
+    if (++k < seq.length) cell.catTimer = setTimeout(step, CAT_FRAME_MS);
+    else { cell.catTimer = null; cell.cat = false; paint(cell, pickNormal(cell.name)); }
+  })();
 }
 
 function randFreeCell(){
@@ -223,6 +253,7 @@ function newTarget(){
 }
 
 function freeze(cell, cls, mark){
+  clearCat(cell);
   cell.frozen = true;
   cell.el.classList.add(cls);
   const m = document.createElement('div');
