@@ -117,10 +117,12 @@ FRAMES.forEach(f => POOL.push(f));
 const src = name => DIR + encodeURIComponent(name) + '.png';
 const rint = n => (Math.random()*n)|0;
 
-// turning cat: 10 frames, plays CAT_00..CAT_09 then back to CAT_00, then churns away
-const catSrc = i => src('CAT_0' + i);
-const CAT_FRAME_MS = 90;      // ms per turn frame
+// pop-up cat: 45 frames, rises from the bottom of the tile and drops back down, then churns away
+const CAT_COUNT = 45;
+const catSrc = i => DIR + '3CAT_a/3CAT_' + String(i).padStart(2,'0') + '.png';
+const CAT_FRAME_MS = 55;      // ms per frame
 const CAT_CHANCE   = 0.12;    // chance a churn spawns a cat instead of a static image
+for (let i = 0; i < CAT_COUNT; i++){ const im = new Image(); im.src = catSrc(i); }  // preload frames
 
 let target = null, targetIdx = -1, score = 0, revealUntil = 0, revealToken = 0;
 const cells = [];
@@ -186,7 +188,7 @@ function startCat(cell){
   cell.cat = true; cell.blank = false; cell.name = 'CAT';
   cell.el.classList.remove('blank'); cell.el.style.background = '';
   cell.el.classList.add('pop'); setTimeout(() => cell.el.classList.remove('pop'), 160);
-  const seq = [0,1,2,3,4,5,6,7,8,9,0];
+  const seq = Array.from({length: CAT_COUNT}, (_, i) => i);
   let k = 0;
   (function step(){
     cell.img.src = catSrc(seq[k]);
